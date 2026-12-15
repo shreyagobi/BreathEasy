@@ -1,0 +1,6 @@
+# Local Python environment
+**/.venv/
+
+# Notebook and IDE-generated files
+**/.ipynb_checkpoints/
+**/anaconda_projects/db/*.db

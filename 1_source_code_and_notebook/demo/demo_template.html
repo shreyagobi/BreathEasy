@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BreatheEasy: replay demo</title>
+<style>
+  :root { --ok: #2e7d32; --alert: #c62828; --bg: #f5f7fa; --card: #ffffff; --ink: #1d2433; --muted: #6b7385; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--ink); }
+  header { padding: 18px 24px; background: var(--card); border-bottom: 1px solid #e3e7ee; }
+  header h1 { margin: 0; font-size: 20px; }
+  header p { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+  main { max-width: 980px; margin: 20px auto; padding: 0 16px; display: grid; gap: 16px; }
+  .banner { border-radius: 10px; padding: 22px; text-align: center; color: #fff; background: var(--ok); transition: background .2s; }
+  .banner.alert { background: var(--alert); animation: pulse 1s infinite; }
+  .banner .big { font-size: 34px; font-weight: 800; letter-spacing: .5px; }
+  .banner .small { font-size: 14px; opacity: .9; margin-top: 4px; }
+  @keyframes pulse { 50% { box-shadow: 0 0 0 10px rgba(198,40,40,.25); } }
+  .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 16px; }
+  .card { background: var(--card); border-radius: 10px; padding: 16px; border: 1px solid #e3e7ee; }
+  .card h2 { margin: 0 0 8px; font-size: 13px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .4px; }
+  .value { font-size: 26px; font-weight: 700; }
+  .indicator { display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 600; }
+  .dot { width: 22px; height: 22px; border-radius: 50%; background: #cfd6e2; border: 2px solid #b5bfd0; }
+  .dot.on { background: #ffb300; border-color: #e09b00; box-shadow: 0 0 14px #ffb300; }
+  .buzzer.on { color: var(--alert); }
+  canvas { width: 100%; height: 220px; display: block; }
+  .controls { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  button, select { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid #c8d0de; background: #fff; cursor: pointer; }
+  button.primary { background: var(--ink); color: #fff; border-color: var(--ink); }
+  .note { font-size: 12.5px; color: var(--muted); line-height: 1.5; }
+  .log { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px; max-height: 150px; overflow-y: auto; background: #fafbfd; border: 1px solid #e3e7ee; border-radius: 8px; padding: 8px; }
+  .log div { white-space: nowrap; }
+  .log .a { color: var(--alert); font-weight: 600; }
+</style>
+</head>
+<body>
+<header>
+  <h1>BreatheEasy: poor air-quality alert (replay demo)</h1>
+  <p>Runs the deployed int8 TensorFlow Lite model on recorded test-period windows from the UCI Air Quality dataset. No hardware is connected. Sensor input is replayed, not live.</p>
+</header>
+
+<main>
+  <div id="banner" class="banner">
+    <div class="big" id="bannerBig">ALL CLEAR</div>
+    <div class="small" id="bannerSmall">Air quality normal. Press Start to replay.</div>
+  </div>
+
+  <div class="row">
+    <div class="card">
+      <h2>Alert LED (GPIO 2)</h2>
+      <div class="indicator"><span class="dot" id="led"></span><span id="ledText">off</span></div>
+    </div>
+    <div class="card">
+      <h2>Buzzer (GPIO 4)</h2>
+      <div class="indicator buzzer" id="buzzer"><span>🔈</span><span id="buzzerText">off</span></div>
+    </div>
+    <div class="card">
+      <h2>Window</h2>
+      <div class="value" id="winIdx">0 / 0</div>
+    </div>
+    <div class="card">
+      <h2>Model probability</h2>
+      <div class="value" id="prob">—</div>
+      <div class="note">alert threshold <span id="thr"></span></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Probability over time</h2>
+    <canvas id="chart"></canvas>
+    <div class="note">Red line: alert threshold. Shaded red areas: alert active. Blue: model probability of poor air in the next hour. Dark dots: actual poor-air hours from the reference analyser.</div>
+  </div>
+
+  <div class="row">
+    <div class="card">
+      <h2>Running results</h2>
+      <div class="note">Accuracy so far: <b id="acc">—</b></div>
+      <div class="note">Alerts fired: <b id="alertsFired">0</b></div>
+      <div class="note">Poor-air hours missed so far: <b id="missed">0</b></div>
+      <div class="note">Notebook expected accuracy: <b id="expAcc"></b></div>
+    </div>
+    <div class="card">
+      <h2>Controls</h2>
+      <div class="controls">
+        <button class="primary" id="startBtn">Start</button>
+        <button id="resetBtn">Reset</button>
+        <select id="speed">
+          <option value="1000">1 window/s</option>
+          <option value="400">2.5 windows/s</option>
+          <option value="150">6.7 windows/s</option>
+        </select>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Event log</h2>
+    <div class="log" id="log"></div>
+  </div>
+</main>
+
+<script>
+const DATA = __DATA__;
+const W = DATA.windows, N = W.length, THR = DATA.threshold;
+let idx = -1, timer = null, alertsFired = 0, missed = 0, correct = 0, prevAlert = false;
+
+const $ = id => document.getElementById(id);
+$("thr").textContent = THR.toFixed(2);
+$("expAcc").textContent = (DATA.expectedAccuracy * 100).toFixed(1) + "%";
+$("winIdx").textContent = "0 / " + N;
+
+function logLine(text, cls) {
+  const d = document.createElement("div");
+  d.textContent = text;
+  if (cls) d.className = cls;
+  $("log").prepend(d);
+}
+
+function drawChart() {
+  const c = $("chart"), dpr = window.devicePixelRatio || 1;
+  c.width = c.clientWidth * dpr; c.height = c.clientHeight * dpr;
+  const g = c.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const w = c.clientWidth, h = c.clientHeight, pad = 28;
+  g.clearRect(0, 0, w, h);
+  g.strokeStyle = "#e3e7ee"; g.lineWidth = 1;
+  for (let v = 0; v <= 1.0001; v += 0.25) {
+    const y = pad + (1 - v) * (h - 2 * pad);
+    g.beginPath(); g.moveTo(pad, y); g.lineTo(w - 8, y); g.stroke();
+    g.fillStyle = "#6b7385"; g.font = "11px system-ui"; g.fillText(v.toFixed(2), 2, y + 4);
+  }
+  const x = i => pad + (i / Math.max(N - 1, 1)) * (w - pad - 8);
+  const y = p => pad + (1 - p) * (h - 2 * pad);
+  // alert shading
+  g.fillStyle = "rgba(198,40,40,0.12)";
+  for (let i = 0; i <= idx; i++) if (W[i].alert) g.fillRect(x(i) - 2, pad, 4, h - 2 * pad);
+  // threshold line
+  g.strokeStyle = "#c62828"; g.setLineDash([6, 4]);
+  g.beginPath(); g.moveTo(pad, y(THR)); g.lineTo(w - 8, y(THR)); g.stroke();
+  g.setLineDash([]);
+  // probability line up to current window
+  g.strokeStyle = "#2f6fd6"; g.lineWidth = 2; g.beginPath();
+  for (let i = 0; i <= idx; i++) { i === 0 ? g.moveTo(x(i), y(W[i].prob)) : g.lineTo(x(i), y(W[i].prob)); }
+  g.stroke();
+  // actual poor-air hours
+  g.fillStyle = "#1d2433";
+  for (let i = 0; i <= idx; i++) if (W[i].label) { g.beginPath(); g.arc(x(i), h - 10, 3, 0, 6.283); g.fill(); }
+}
+
+function setAlertUI(on) {
+  $("banner").classList.toggle("alert", on);
+  $("bannerBig").textContent = on ? "VENTILATE NOW" : "ALL CLEAR";
+  $("bannerSmall").textContent = on
+    ? "Poor air quality predicted for the next hour. Open windows and switch on ventilation."
+    : "Air quality normal. No action needed.";
+  $("led").classList.toggle("on", on); $("ledText").textContent = on ? "ON" : "off";
+  $("buzzer").classList.toggle("on", on); $("buzzerText").textContent = on ? "ON" : "off";
+}
+
+function step() {
+  if (idx >= N - 1) { stop(); logLine("Replay finished."); return; }
+  idx++;
+  const w = W[idx];
+  $("winIdx").textContent = (idx + 1) + " / " + N;
+  $("prob").textContent = w.prob.toFixed(3);
+  if (w.alert && !prevAlert) { alertsFired++; logLine(`window ${idx + 1}: ALERT on (p=${w.prob.toFixed(2)})`, "a"); }
+  if (!w.alert && prevAlert) logLine(`window ${idx + 1}: alert cleared`);
+  prevAlert = !!w.alert;
+  if (w.label && !w.hit) missed++;
+  if (w.hit === w.label) correct++;
+  $("acc").textContent = ((correct / (idx + 1)) * 100).toFixed(1) + "%";
+  $("alertsFired").textContent = alertsFired;
+  $("missed").textContent = missed;
+  setAlertUI(!!w.alert);
+  drawChart();
+}
+
+function start() {
+  if (timer) return;
+  if (idx >= N - 1) reset();
+  timer = setInterval(step, +$("speed").value);
+  $("startBtn").textContent = "Pause";
+  step();
+}
+function stop() { clearInterval(timer); timer = null; $("startBtn").textContent = "Start"; }
+function reset() {
+  stop(); idx = -1; alertsFired = 0; missed = 0; correct = 0; prevAlert = false;
+  $("log").innerHTML = ""; $("prob").textContent = "—"; $("acc").textContent = "—";
+  $("alertsFired").textContent = 0; $("missed").textContent = 0; $("winIdx").textContent = "0 / " + N;
+  setAlertUI(false); drawChart();
+}
+
+$("startBtn").onclick = () => timer ? stop() : start();
+$("resetBtn").onclick = reset;
+$("speed").onchange = () => { if (timer) { stop(); start(); } };
+window.addEventListener("resize", drawChart);
+drawChart();
+</script>
+</body>
+</html>

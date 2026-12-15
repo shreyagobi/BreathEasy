@@ -1,0 +1,43 @@
+{
+  "window_hours": 6,
+  "lead_hours": 1,
+  "poor_co_threshold_mg_m3": 2.5,
+  "features": [
+    "PT08.S1(CO)",
+    "PT08.S2(NMHC)",
+    "PT08.S3(NOx)",
+    "PT08.S4(NO2)",
+    "PT08.S5(O3)",
+    "T",
+    "RH"
+  ],
+  "parameters": 1921,
+  "alert_threshold": 0.44,
+  "split": {
+    "train": 5299,
+    "val": 1136,
+    "test": 1136
+  },
+  "deployed": "int8",
+  "expected_device_accuracy_replay200": 0.83,
+  "benchmark": [
+    {
+      "version": "float32",
+      "size_KB": 9.61,
+      "test_accuracy": 0.838,
+      "test_F1": 0.7107,
+      "test_recall": 0.8433,
+      "test_ROC_AUC": 0.9306,
+      "latency_us_PC": 0.8
+    },
+    {
+      "version": "int8 (full integer)",
+      "size_KB": 5.59,
+      "test_accuracy": 0.838,
+      "test_F1": 0.7107,
+      "test_recall": 0.8433,
+      "test_ROC_AUC": 0.9306,
+      "latency_us_PC": 1.0
+    }
+  ]
+}
